@@ -70,6 +70,7 @@ architecture Behavioral of SPI is
 	signal serin_d: std_logic;
 	
 	signal spiclk_int: std_logic;
+	signal ce: std_logic;		-- clock enable for the shift logic
 	
 	function To_Std_Logic(L: BOOLEAN) return std_ulogic is
 	begin
@@ -82,7 +83,19 @@ architecture Behavioral of SPI is
 	
 begin
 	
-	spiclk_int <= spiclk when sel(2) = '0' or sel(0) = '0' else
+	-- All of the shift logic runs on spiclk (memclk). For the devices with
+	-- the slow clock (5 and 7), it only advances on the rising spiclk edges
+	-- where spislowclk (dot4clk = memclk/2, which changes on the falling
+	-- memclk edge) is high, i.e. once per spislowclk period (clock enable).
+	--
+	-- Before, spiclk_int switched between the two clocks with a multiplexer.
+	-- The rising edges of dot4clk are at the falling edges of memclk, i.e.
+	-- of phi2, where the CPU writes the registers (falling edge of CS) and
+	-- samples the read data: a byte could start at the same edge as a write
+	-- to the data register, and the busy bit (run_sr or txd_valid) could be
+	-- sampled as "idle" when a byte was just started.
+	spiclk_int <= spiclk;
+	ce <= '1' when sel(2) = '0' or sel(0) = '0' else
 			spislowclk;
 		
 	-- read registers
@@ -101,7 +114,9 @@ begin
 		elsif (cs = '1' and rwb = '1') then
 			case rs is
 			when "00" =>
-				DOUT(7) <= run_sr or txd_valid;
+				-- busy: shifting, or a byte written or requested by a read
+				-- of the data register is waiting to be shifted
+				DOUT(7) <= run_sr or txd_valid or start_rx;
 				DOUT(6) <= txd_valid;
 				DOUT(5) <= cpol;
 				DOUT(4) <= cpha;
@@ -167,7 +182,10 @@ begin
 			ack_txd <= '0';
 			
 			-- load SR
-			if (run_sr_d = '0' and txd_valid = '1') then
+			if (ce = '0') then
+				null;		-- slow clock: wait for the next enable
+				
+			elsif (run_sr_d = '0' and txd_valid = '1') then
 				ack_txd <= '1';
 				sr <= txd;
 				run_sr <= '1';
